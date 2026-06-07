@@ -157,10 +157,46 @@ export class JiraConnector extends BaseConnector {
       "Starting sync",
     );
 
+    // When auto-sync-permissions is enabled, pre-fetch browse-permission user
+    // emails per project so they can be stamped onto each document's ACL.
+    let projectEmailCache: Map<string, string[]> | undefined;
+    if (parsed.syncPermissions) {
+      const projectKeys = getProjectKeyList(parsed);
+      const client = parsed.isCloud
+        ? createV3Client(parsed, params.credentials, this.log)
+        : createV2Client(parsed, params.credentials, this.log);
+      projectEmailCache = new Map();
+      for (const key of projectKeys) {
+        const emails = await fetchProjectBrowseEmails(
+          client,
+          key,
+          parsed.isCloud,
+          this.log,
+        );
+        projectEmailCache.set(key, emails);
+        this.log.info(
+          { projectKey: key, emailCount: emails.length },
+          "Fetched project permission emails",
+        );
+      }
+    }
+
     if (parsed.isCloud) {
-      yield* this.syncCloud(parsed, params.credentials, jql, checkpoint);
+      yield* this.syncCloud(
+        parsed,
+        params.credentials,
+        jql,
+        checkpoint,
+        projectEmailCache,
+      );
     } else {
-      yield* this.syncServer(parsed, params.credentials, jql, checkpoint);
+      yield* this.syncServer(
+        parsed,
+        params.credentials,
+        jql,
+        checkpoint,
+        projectEmailCache,
+      );
     }
   }
 
@@ -171,6 +207,7 @@ export class JiraConnector extends BaseConnector {
     credentials: ConnectorCredentials,
     jql: string,
     checkpoint: JiraCheckpoint,
+    projectEmailCache?: Map<string, string[]>,
   ): AsyncGenerator<ConnectorSyncBatch> {
     const client = createV3Client(config, credentials, this.log);
     let nextPageToken: string | undefined;
@@ -192,7 +229,7 @@ export class JiraConnector extends BaseConnector {
           });
 
         const issues = searchResult.issues ?? [];
-        const documents = issuesToDocuments(issues, config);
+        const documents = issuesToDocuments(issues, config, projectEmailCache);
 
         nextPageToken = searchResult.nextPageToken ?? undefined;
         hasMore = !!nextPageToken;
@@ -235,6 +272,7 @@ export class JiraConnector extends BaseConnector {
     credentials: ConnectorCredentials,
     jql: string,
     checkpoint: JiraCheckpoint,
+    projectEmailCache?: Map<string, string[]>,
   ): AsyncGenerator<ConnectorSyncBatch> {
     const client = createV2Client(config, credentials, this.log);
     let startAt = 0;
@@ -256,7 +294,7 @@ export class JiraConnector extends BaseConnector {
           });
 
         const issues = searchResult.issues ?? [];
-        const documents = issuesToDocuments(issues, config);
+        const documents = issuesToDocuments(issues, config, projectEmailCache);
 
         startAt += issues.length;
         hasMore =
@@ -367,20 +405,85 @@ function issuesToDocuments(
   // biome-ignore lint/suspicious/noExplicitAny: SDK issue types vary between v2/v3
   issues: any[],
   config: JiraConfig,
+  projectEmailCache?: Map<string, string[]>,
 ): ConnectorDocument[] {
   const documents: ConnectorDocument[] = [];
   for (const issue of issues) {
     if (shouldSkipIssue(issue, config.labelsToSkip)) continue;
+    const projectKey: string | undefined = issue.fields?.project?.key;
+    const permissionUsers =
+      projectEmailCache && projectKey
+        ? projectEmailCache.get(projectKey)
+        : undefined;
     documents.push(
       issueToDocument({
         issue,
         baseUrl: config.jiraBaseUrl,
         isCloud: config.isCloud,
         commentEmailBlacklist: config.commentEmailBlacklist,
+        permissionUsers,
       }),
     );
   }
   return documents;
+}
+
+/**
+ * Fetch emails of all users who have browse (read) access to a Jira project.
+ * Uses the Jira user permission search API — one call per project, cached for
+ * the duration of a sync run.
+ */
+async function fetchProjectBrowseEmails(
+  // biome-ignore lint/suspicious/noExplicitAny: jira.js client types
+  client: any,
+  projectKey: string,
+  isCloud: boolean,
+  log: pino.Logger,
+): Promise<string[]> {
+  try {
+    const emails = new Set<string>();
+    let startAt = 0;
+    const maxResults = 100;
+
+    while (true) {
+      // biome-ignore lint/suspicious/noExplicitAny: jira.js userSearch types
+      const users: any[] = await client.userSearch
+        .findUsersWithBrowsePermission({
+          projectKey,
+          startAt,
+          maxResults,
+        })
+        .catch(async () => {
+          // Fallback: Server/DC may not support the permission search endpoint.
+          // Try the deprecated findUsers with projectKey filter instead.
+          // biome-ignore lint/suspicious/noExplicitAny: jira.js fallback
+          const result: any = await client.userSearch.findUsers({
+            query: "",
+            ...(isCloud ? {} : { project: projectKey }),
+            startAt,
+            maxResults,
+          });
+          return Array.isArray(result) ? result : (result.values ?? []);
+        });
+
+      const page = Array.isArray(users) ? users : ((users as any).values ?? []);
+      for (const user of page) {
+        const email = user.emailAddress;
+        if (email) emails.add(email.toLowerCase());
+      }
+
+      if (page.length < maxResults) break;
+      startAt += page.length;
+    }
+
+    return Array.from(emails);
+  } catch (e) {
+    log.warn(
+      { error: extractErrorMessage(e), projectKey },
+      "Failed to fetch project browse permissions, skipping ACL for project",
+    );
+    return [];
+  }
 }
 
 function buildBatch(params: {
@@ -585,8 +688,10 @@ function issueToDocument(params: {
   baseUrl: string;
   isCloud: boolean;
   commentEmailBlacklist?: string[];
+  permissionUsers?: string[];
 }): ConnectorDocument {
-  const { issue, baseUrl, isCloud, commentEmailBlacklist } = params;
+  const { issue, baseUrl, isCloud, commentEmailBlacklist, permissionUsers } =
+    params;
   const fields = issue.fields ?? {};
 
   const descriptionText = isCloud
@@ -636,6 +741,7 @@ function issueToDocument(params: {
       dueDate: toDateOnly(fields.duedate),
     },
     updatedAt: fields.updated ? new Date(fields.updated) : undefined,
+    permissions: permissionUsers ? { users: permissionUsers } : undefined,
   };
 }
 

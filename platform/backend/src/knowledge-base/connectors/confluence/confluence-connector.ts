@@ -149,6 +149,30 @@ export class ConfluenceConnector extends BaseConnector {
       "Starting sync",
     );
 
+    // When auto-sync-permissions is enabled, pre-fetch read-permission info
+    // per space so it can be stamped onto each page's ACL.
+    let spacePermCache: Map<string, SpacePermInfo> | undefined;
+    if (parsed.syncPermissions && parsed.spaceKeys?.length) {
+      spacePermCache = new Map();
+      for (const spaceKey of parsed.spaceKeys) {
+        const permInfo = await fetchSpacePermissions(
+          client,
+          spaceKey,
+          parsed.isCloud,
+          this.log,
+        );
+        spacePermCache.set(spaceKey, permInfo);
+        this.log.info(
+          {
+            spaceKey,
+            emailCount: permInfo.users.length,
+            isPublic: permInfo.isPublic,
+          },
+          "Fetched space permission info",
+        );
+      }
+    }
+
     let cursor: string | undefined;
     let start = 0;
     let hasMore = true;
@@ -198,8 +222,19 @@ export class ConfluenceConnector extends BaseConnector {
             continue;
           }
 
+          const spaceKey: string | undefined = page.space?.key;
+          const permInfo =
+            spacePermCache && spaceKey
+              ? spacePermCache.get(spaceKey)
+              : undefined;
+
           documents.push(
-            pageToDocument(page, parsed.confluenceUrl, parsed.isCloud),
+            pageToDocument(
+              page,
+              parsed.confluenceUrl,
+              parsed.isCloud,
+              permInfo,
+            ),
           );
         }
 
@@ -402,11 +437,14 @@ function shouldSkipPage(page: any, labelsToSkip?: string[]): boolean {
   return pageLabels.some((label) => labelsToSkip.includes(label));
 }
 
+type SpacePermInfo = { users: string[]; isPublic: boolean };
+
 function pageToDocument(
   // biome-ignore lint/suspicious/noExplicitAny: SDK content types
   page: any,
   baseUrl: string,
   isCloud: boolean,
+  permInfo?: SpacePermInfo,
 ): ConnectorDocument {
   const htmlContent: string = page.body?.storage?.value ?? "";
   const plainText = stripHtmlTags(htmlContent);
@@ -433,7 +471,95 @@ function pageToDocument(
         [],
     },
     updatedAt: page.version?.when ? new Date(page.version.when) : undefined,
+    permissions: permInfo
+      ? { users: permInfo.users, isPublic: permInfo.isPublic }
+      : undefined,
   };
+}
+
+/**
+ * Fetch read-permission info for a Confluence space.
+ *
+ * Cloud: GET /wiki/rest/api/space/{key}/permission — collects email addresses
+ * from "read"/"space" operation subjects, sets isPublic if anonymousAccess.
+ *
+ * Server/DC: GET /rest/api/space/{key}?expand=permissions — collects user
+ * email/name from View-type entries, sets isPublic if anonymous entry present.
+ *
+ * On error, falls back to { users: [], isPublic: true } so the document stays
+ * visible to the whole org rather than becoming invisible to everyone.
+ */
+async function fetchSpacePermissions(
+  client: ConfluenceClient,
+  spaceKey: string,
+  isCloud: boolean,
+  log: pino.Logger,
+): Promise<SpacePermInfo> {
+  try {
+    const emails = new Set<string>();
+    let isPublic = false;
+
+    if (isCloud) {
+      // URL is relative to apiPrefix (/wiki/rest/), so omit that prefix here.
+      // biome-ignore lint/suspicious/noExplicitAny: REST response shape
+      const result: any = await client.sendRequest(
+        { url: `/api/space/${spaceKey}/permission`, method: "GET" },
+        // biome-ignore lint/suspicious/noExplicitAny: SDK requires callback arg
+        undefined as any,
+      );
+
+      for (const perm of result?.permissions ?? []) {
+        // biome-ignore lint/suspicious/noExplicitAny: Confluence Cloud permission shape
+        const p = perm as any;
+        if (
+          p.operation?.operation !== "read" ||
+          p.operation?.targetType !== "space"
+        )
+          continue;
+        if (p.anonymousAccess) {
+          isPublic = true;
+          continue;
+        }
+        for (const user of p.subjects?.user?.results ?? []) {
+          const email: string | undefined = user.email ?? user.emailAddress;
+          if (email) emails.add(email.toLowerCase());
+        }
+      }
+    } else {
+      // URL is relative to apiPrefix (/rest/), so omit that prefix here.
+      // biome-ignore lint/suspicious/noExplicitAny: REST response shape
+      const result: any = await client.sendRequest(
+        {
+          url: `/api/space/${spaceKey}`,
+          method: "GET",
+          params: { expand: "permissions" },
+        },
+        // biome-ignore lint/suspicious/noExplicitAny: SDK requires callback arg
+        undefined as any,
+      );
+
+      for (const perm of result?.permissions ?? []) {
+        // biome-ignore lint/suspicious/noExplicitAny: Confluence Server permission shape
+        const p = perm as any;
+        if (p.type !== "View") continue;
+        if (p.anonymous) {
+          isPublic = true;
+          continue;
+        }
+        const email: string | undefined =
+          p.userEmail || p.user?.email || p.user?.name;
+        if (email) emails.add(email.toLowerCase());
+      }
+    }
+
+    return { users: Array.from(emails), isPublic };
+  } catch (e) {
+    log.warn(
+      { error: extractErrorMessage(e), spaceKey },
+      "Failed to fetch space permissions, defaulting to org-wide",
+    );
+    return { users: [], isPublic: true };
+  }
 }
 
 /**

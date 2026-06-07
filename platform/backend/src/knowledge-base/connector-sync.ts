@@ -23,7 +23,10 @@ import {
 } from "./connectors/base-connector";
 import { getConnector } from "./connectors/registry";
 import { resolveEmbeddingConfig } from "./kb-llm-client";
-import { knowledgeSourceAccessControlService } from "./source-access-control";
+import {
+  buildDocumentAclFromPermissions,
+  knowledgeSourceAccessControlService,
+} from "./source-access-control";
 
 /**
  * Service that orchestrates the sync of data from external connectors
@@ -49,6 +52,8 @@ class ConnectorSyncService {
     }
 
     // Load credentials from secrets manager
+    const autoSyncPermissions =
+      connector.visibility === "auto-sync-permissions";
     const [credentials, documentAcl] = await Promise.all([
       resolveConnectorCredentials(connector),
       this.buildDocumentAccessControlList(connector),
@@ -148,8 +153,15 @@ class ConnectorSyncService {
     }
 
     try {
+      const syncConfig = autoSyncPermissions
+        ? {
+            ...(connector.config as Record<string, unknown>),
+            syncPermissions: true,
+          }
+        : (connector.config as Record<string, unknown>);
+
       const syncGenerator = connectorImpl.sync({
-        config: connector.config as Record<string, unknown>,
+        config: syncConfig,
         credentials,
         checkpoint: connector.checkpoint as Record<string, unknown> | null,
         embeddingInputModalities,
@@ -160,12 +172,15 @@ class ConnectorSyncService {
         for (const doc of batch.documents) {
           documentsProcessed++;
           try {
+            const acl = autoSyncPermissions
+              ? buildDocumentAclFromPermissions(doc.permissions)
+              : documentAcl;
             const result = await this.ingestDocument({
               doc,
               connectorId,
               connectorType: connector.connectorType,
               organizationId: connector.organizationId,
-              acl: documentAcl,
+              acl,
               log: runLog,
             });
             if (result.ingested) {

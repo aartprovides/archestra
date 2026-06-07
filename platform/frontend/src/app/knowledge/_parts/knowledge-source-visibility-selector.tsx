@@ -1,6 +1,6 @@
 "use client";
 
-import { Globe, Users } from "lucide-react";
+import { Globe, ShieldCheck, Users } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import { MultiSelectCombobox } from "@/components/ui/multi-select-combobox";
 import {
@@ -10,7 +10,10 @@ import {
 import { useEnterpriseFeature } from "@/lib/config/config.query";
 import { useTeams } from "@/lib/teams/team.query";
 
-export type KnowledgeSourceVisibility = "org-wide" | "team-scoped";
+export type KnowledgeSourceVisibility =
+  | "org-wide"
+  | "team-scoped"
+  | "auto-sync-permissions";
 
 const VISIBILITY_OPTIONS: Record<
   KnowledgeSourceVisibility,
@@ -27,6 +30,13 @@ const VISIBILITY_OPTIONS: Record<
     label: "Teams",
     description: "Share this knowledge source with selected teams",
     icon: Users,
+  },
+  "auto-sync-permissions": {
+    value: "auto-sync-permissions",
+    label: "Auto-sync permissions",
+    description:
+      "Automatically mirror access permissions from the connected source (Jira / Confluence)",
+    icon: ShieldCheck,
   },
 };
 

@@ -87,6 +87,8 @@ export const JiraConfigSchema = z.object({
   jqlQuery: z.string().optional(),
   commentEmailBlacklist: z.array(z.string()).optional(),
   labelsToSkip: z.array(z.string()).optional(),
+  /** When true, fetch project member emails during sync to populate per-document ACL. */
+  syncPermissions: z.boolean().optional(),
 });
 export type JiraConfig = z.infer<typeof JiraConfigSchema>;
 
@@ -110,6 +112,8 @@ export const ConfluenceConfigSchema = z.object({
   cqlQuery: z.string().optional(),
   labelsToSkip: z.array(z.string()).optional(),
   batchSize: z.number().optional(),
+  /** When true, fetch space member emails during sync to populate per-document ACL. */
+  syncPermissions: z.boolean().optional(),
 });
 export type ConfluenceConfig = z.infer<typeof ConfluenceConfigSchema>;
 

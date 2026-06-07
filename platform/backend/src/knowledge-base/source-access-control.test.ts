@@ -1,6 +1,7 @@
 import { KbChunkModel, KbDocumentModel } from "@/models";
 import { describe, expect, test } from "@/test";
 import {
+  buildDocumentAclFromPermissions,
   didKnowledgeSourceAclInputsChange,
   knowledgeSourceAccessControlService,
 } from "./source-access-control";
@@ -231,5 +232,119 @@ describe("knowledgeSourceAccessControlService", () => {
 
     expect(refreshedDocument?.acl).toEqual(["org:*"]);
     expect(refreshedChunks[0]?.acl).toEqual(["org:*"]);
+  });
+
+  test("skips ACL refresh for auto-sync-permissions connectors to preserve per-document ACLs", async ({
+    makeOrganization,
+    makeKnowledgeBase,
+    makeKnowledgeBaseConnector,
+  }) => {
+    const org = await makeOrganization();
+    const knowledgeBase = await makeKnowledgeBase(org.id);
+    const connector = await makeKnowledgeBaseConnector(
+      knowledgeBase.id,
+      org.id,
+      { visibility: "auto-sync-permissions" },
+    );
+    const perDocAcl = ["user_email:alice@example.com"];
+    const document = await KbDocumentModel.create({
+      organizationId: org.id,
+      sourceId: "ext-2",
+      connectorId: connector.id,
+      title: "Doc",
+      content: "content",
+      contentHash: "hash-2",
+      acl: perDocAcl,
+    });
+    await KbChunkModel.insertMany([
+      {
+        documentId: document.id,
+        content: "chunk",
+        chunkIndex: 0,
+        acl: perDocAcl,
+      },
+    ]);
+
+    await knowledgeSourceAccessControlService.refreshConnectorDocumentAccessControlLists(
+      connector.id,
+    );
+
+    // ACLs must be unchanged — refresh is a no-op for auto-sync-permissions
+    const refreshedDocument = await KbDocumentModel.findById(document.id);
+    const refreshedChunks = await KbChunkModel.findByDocument(document.id);
+    expect(refreshedDocument?.acl).toEqual(perDocAcl);
+    expect(refreshedChunks[0]?.acl).toEqual(perDocAcl);
+  });
+
+  test("allows auto-sync-permissions connectors to be accessed by any org member", async ({
+    makeOrganization,
+    makeUser,
+    makeMember,
+    makeKnowledgeBase,
+    makeKnowledgeBaseConnector,
+  }) => {
+    const org = await makeOrganization();
+    const user = await makeUser();
+    await makeMember(user.id, org.id, { role: "member" });
+    const knowledgeBase = await makeKnowledgeBase(org.id);
+    const connector = await makeKnowledgeBaseConnector(
+      knowledgeBase.id,
+      org.id,
+      { visibility: "auto-sync-permissions" },
+    );
+
+    const access =
+      await knowledgeSourceAccessControlService.buildAccessControlContext({
+        userId: user.id,
+        organizationId: org.id,
+      });
+
+    expect(
+      knowledgeSourceAccessControlService.canAccessConnector(access, connector),
+    ).toBe(true);
+  });
+});
+
+describe("buildDocumentAclFromPermissions", () => {
+  test("returns org:* when permissions is undefined", () => {
+    expect(buildDocumentAclFromPermissions(undefined)).toEqual(["org:*"]);
+  });
+
+  test("returns org:* when isPublic is true", () => {
+    expect(
+      buildDocumentAclFromPermissions({
+        users: ["alice@example.com"],
+        isPublic: true,
+      }),
+    ).toEqual(["org:*"]);
+  });
+
+  test("returns user_email entries for each user", () => {
+    expect(
+      buildDocumentAclFromPermissions({
+        users: ["alice@example.com", "bob@example.com"],
+      }),
+    ).toEqual(["user_email:alice@example.com", "user_email:bob@example.com"]);
+  });
+
+  test("returns group entries for each group", () => {
+    expect(buildDocumentAclFromPermissions({ groups: ["engineers"] })).toEqual([
+      "group:engineers",
+    ]);
+  });
+
+  test("combines user and group entries", () => {
+    expect(
+      buildDocumentAclFromPermissions({
+        users: ["alice@example.com"],
+        groups: ["engineers"],
+      }),
+    ).toEqual(["user_email:alice@example.com", "group:engineers"]);
+  });
+
+  test("falls back to org:* when users and groups are both empty", () => {
+    expect(buildDocumentAclFromPermissions({ users: [], groups: [] })).toEqual([
+      "org:*",
+    ]);
   });
 });

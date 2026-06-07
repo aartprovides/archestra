@@ -41,7 +41,25 @@ function buildDocumentAccessControlList(params: {
       return ["org:*"];
     case "team-scoped":
       return params.teamIds.map((id): AclEntry => `team:${id}`);
+    case "auto-sync-permissions":
+      return buildDocumentAclFromPermissions(params.permissions);
   }
+}
+
+export function buildDocumentAclFromPermissions(permissions?: {
+  users?: string[];
+  groups?: string[];
+  isPublic?: boolean;
+}): AclEntry[] {
+  if (!permissions || permissions.isPublic) return ["org:*"];
+  const acl: AclEntry[] = [];
+  for (const email of permissions.users ?? []) {
+    acl.push(`user_email:${email}` as AclEntry);
+  }
+  for (const group of permissions.groups ?? []) {
+    acl.push(`group:${group}` as AclEntry);
+  }
+  return acl.length > 0 ? acl : ["org:*"];
 }
 
 export function buildUserAccessControlList(params: {
@@ -146,6 +164,14 @@ class KnowledgeSourceAccessControlService {
   ): Promise<void> {
     const connector = await KnowledgeBaseConnectorModel.findById(connectorId);
     if (!connector) {
+      return;
+    }
+
+    // For auto-sync-permissions, ACLs are set per-document during sync based on
+    // the external system's permissions. Bulk-overwriting them here would erase
+    // those fine-grained ACLs, so we skip the refresh — the next sync will
+    // re-stamp correct permissions.
+    if (connector.visibility === "auto-sync-permissions") {
       return;
     }
 
