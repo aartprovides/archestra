@@ -119,12 +119,17 @@ export class ConfluenceConnector extends BaseConnector {
     }
   }
 
+  supportsPermissionSync(): boolean {
+    return true;
+  }
+
   async *sync(params: {
     config: Record<string, unknown>;
     credentials: ConnectorCredentials;
     checkpoint: Record<string, unknown> | null;
     startTime?: Date;
     endTime?: Date;
+    syncPermissions?: boolean;
   }): AsyncGenerator<ConnectorSyncBatch> {
     const parsed = parseConfluenceConfig(params.config);
     if (!parsed) {
@@ -152,7 +157,7 @@ export class ConfluenceConnector extends BaseConnector {
     // When auto-sync-permissions is enabled, pre-fetch read-permission info
     // per space so it can be stamped onto each page's ACL.
     let spacePermCache: Map<string, SpacePermInfo> | undefined;
-    if (parsed.syncPermissions && parsed.spaceKeys?.length) {
+    if (params.syncPermissions && parsed.spaceKeys?.length) {
       spacePermCache = new Map();
       for (const spaceKey of parsed.spaceKeys) {
         const permInfo = await fetchSpacePermissions(

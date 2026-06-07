@@ -64,9 +64,9 @@ export function KnowledgeSourceVisibilitySelector({
   const options = visibilityEntries
     .filter(
       ([value]) =>
-        value !== "team-scoped" ||
+        (value !== "team-scoped" && value !== "auto-sync-permissions") ||
         knowledgeBaseEnterprise ||
-        visibility === "team-scoped",
+        visibility === value,
     )
     .map(([value, option]) => ({
       ...option,

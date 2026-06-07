@@ -87,8 +87,6 @@ export const JiraConfigSchema = z.object({
   jqlQuery: z.string().optional(),
   commentEmailBlacklist: z.array(z.string()).optional(),
   labelsToSkip: z.array(z.string()).optional(),
-  /** When true, fetch project member emails during sync to populate per-document ACL. */
-  syncPermissions: z.boolean().optional(),
 });
 export type JiraConfig = z.infer<typeof JiraConfigSchema>;
 
@@ -112,8 +110,6 @@ export const ConfluenceConfigSchema = z.object({
   cqlQuery: z.string().optional(),
   labelsToSkip: z.array(z.string()).optional(),
   batchSize: z.number().optional(),
-  /** When true, fetch space member emails during sync to populate per-document ACL. */
-  syncPermissions: z.boolean().optional(),
 });
 export type ConfluenceConfig = z.infer<typeof ConfluenceConfigSchema>;
 
@@ -593,6 +589,13 @@ export interface Connector {
     embeddingInputModalities?: ModelInputModality[];
   }): Promise<number | null>;
 
+  /**
+   * Whether this connector supports auto-sync permissions mode.
+   * When true, the sync orchestrator will pass syncPermissions: true and
+   * the connector is expected to stamp doc.permissions on each document.
+   */
+  supportsPermissionSync(): boolean;
+
   sync(params: {
     config: Record<string, unknown>;
     credentials: ConnectorCredentials;
@@ -605,5 +608,11 @@ export interface Connector {
      * (e.g. images) only when the embedding model can handle it.
      */
     embeddingInputModalities?: ModelInputModality[];
+    /**
+     * When true (set by the sync orchestrator for auto-sync-permissions
+     * connectors), the connector must fetch and stamp doc.permissions for
+     * each document so the ACL can be computed per-document at ingest time.
+     */
+    syncPermissions?: boolean;
   }): AsyncGenerator<ConnectorSyncBatch>;
 }

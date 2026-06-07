@@ -127,6 +127,10 @@ export abstract class BaseConnector implements Connector {
     return null;
   }
 
+  supportsPermissionSync(): boolean {
+    return false;
+  }
+
   abstract sync(params: {
     config: Record<string, unknown>;
     credentials: ConnectorCredentials;

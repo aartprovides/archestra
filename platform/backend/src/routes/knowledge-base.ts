@@ -525,19 +525,14 @@ const knowledgeBaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
           "Team-scoped connectors require an enterprise license",
         );
       }
-      if (visibility === "auto-sync-permissions") {
-        const canAdmin = await userHasPermission(
-          user.id,
-          organizationId,
-          "knowledgeSource",
-          "admin",
+      if (
+        visibility === "auto-sync-permissions" &&
+        !config.enterpriseFeatures.knowledgeBase
+      ) {
+        throw new ApiError(
+          403,
+          "Auto-sync permissions requires an enterprise license",
         );
-        if (!canAdmin) {
-          throw new ApiError(
-            403,
-            "Auto-sync permissions requires knowledge source admin access",
-          );
-        }
       }
 
       // Validate connector config
@@ -853,20 +848,13 @@ const knowledgeBaseRoutes: FastifyPluginAsyncZod = async (fastify) => {
       }
       if (
         connector.visibility !== "auto-sync-permissions" &&
-        nextVisibility === "auto-sync-permissions"
+        nextVisibility === "auto-sync-permissions" &&
+        !config.enterpriseFeatures.knowledgeBase
       ) {
-        const canAdmin = await userHasPermission(
-          user.id,
-          organizationId,
-          "knowledgeSource",
-          "admin",
+        throw new ApiError(
+          403,
+          "Auto-sync permissions requires an enterprise license",
         );
-        if (!canAdmin) {
-          throw new ApiError(
-            403,
-            "Auto-sync permissions requires knowledge source admin access",
-          );
-        }
       }
       if (usesGithubAppConfig && body.credentials) {
         throw new ApiError(

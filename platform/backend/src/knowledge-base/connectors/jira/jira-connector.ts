@@ -129,12 +129,17 @@ export class JiraConnector extends BaseConnector {
     }
   }
 
+  supportsPermissionSync(): boolean {
+    return true;
+  }
+
   async *sync(params: {
     config: Record<string, unknown>;
     credentials: ConnectorCredentials;
     checkpoint: Record<string, unknown> | null;
     startTime?: Date;
     endTime?: Date;
+    syncPermissions?: boolean;
   }): AsyncGenerator<ConnectorSyncBatch> {
     const parsed = parseJiraConfig(params.config);
     if (!parsed) {
@@ -160,7 +165,7 @@ export class JiraConnector extends BaseConnector {
     // When auto-sync-permissions is enabled, pre-fetch browse-permission user
     // emails per project so they can be stamped onto each document's ACL.
     let projectEmailCache: Map<string, string[] | null> | undefined;
-    if (parsed.syncPermissions) {
+    if (params.syncPermissions) {
       const projectKeys = getProjectKeyList(parsed);
       const client = parsed.isCloud
         ? createV3Client(parsed, params.credentials, this.log)

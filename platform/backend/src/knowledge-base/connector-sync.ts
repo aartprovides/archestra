@@ -56,7 +56,9 @@ class ConnectorSyncService {
       connector.visibility === "auto-sync-permissions";
     const [credentials, documentAcl] = await Promise.all([
       resolveConnectorCredentials(connector),
-      this.buildDocumentAccessControlList(connector),
+      autoSyncPermissions
+        ? Promise.resolve([] as AclEntry[])
+        : this.buildDocumentAccessControlList(connector),
     ]);
 
     // Get the connector implementation
@@ -153,18 +155,12 @@ class ConnectorSyncService {
     }
 
     try {
-      const syncConfig = autoSyncPermissions
-        ? {
-            ...(connector.config as Record<string, unknown>),
-            syncPermissions: true,
-          }
-        : (connector.config as Record<string, unknown>);
-
       const syncGenerator = connectorImpl.sync({
-        config: syncConfig,
+        config: connector.config as Record<string, unknown>,
         credentials,
         checkpoint: connector.checkpoint as Record<string, unknown> | null,
         embeddingInputModalities,
+        syncPermissions: autoSyncPermissions,
       });
 
       for await (const batch of syncGenerator) {
