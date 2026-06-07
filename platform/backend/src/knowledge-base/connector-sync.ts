@@ -181,6 +181,7 @@ class ConnectorSyncService {
               connectorType: connector.connectorType,
               organizationId: connector.organizationId,
               acl,
+              autoSyncPermissions,
               log: runLog,
             });
             if (result.ingested) {
@@ -411,10 +412,18 @@ class ConnectorSyncService {
     connectorType: string;
     organizationId: string;
     acl: AclEntry[];
+    autoSyncPermissions?: boolean;
     log: pino.Logger;
   }): Promise<{ ingested: boolean; documentId: string | null }> {
-    const { doc, connectorId, connectorType, organizationId, acl, log } =
-      params;
+    const {
+      doc,
+      connectorId,
+      connectorType,
+      organizationId,
+      acl,
+      autoSyncPermissions,
+      log,
+    } = params;
 
     // Include media data in hash so unchanged images are properly skipped.
     const hashInput = doc.mediaContent
@@ -467,6 +476,15 @@ class ConnectorSyncService {
             "Document had no chunks despite unchanged content, repaired and re-queued",
           );
           return { ingested: true, documentId: existing.id };
+        }
+
+        // For auto-sync-permissions, always update the ACL so that permission
+        // revocations in Jira/Confluence are applied even when content is unchanged.
+        if (autoSyncPermissions) {
+          await Promise.all([
+            KbDocumentModel.update(existing.id, { acl }),
+            KbChunkModel.updateAclByDocument(existing.id, acl),
+          ]);
         }
 
         log.debug(

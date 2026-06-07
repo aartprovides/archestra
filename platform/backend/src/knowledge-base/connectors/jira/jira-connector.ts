@@ -159,7 +159,7 @@ export class JiraConnector extends BaseConnector {
 
     // When auto-sync-permissions is enabled, pre-fetch browse-permission user
     // emails per project so they can be stamped onto each document's ACL.
-    let projectEmailCache: Map<string, string[]> | undefined;
+    let projectEmailCache: Map<string, string[] | null> | undefined;
     if (parsed.syncPermissions) {
       const projectKeys = getProjectKeyList(parsed);
       const client = parsed.isCloud
@@ -175,7 +175,7 @@ export class JiraConnector extends BaseConnector {
         );
         projectEmailCache.set(key, emails);
         this.log.info(
-          { projectKey: key, emailCount: emails.length },
+          { projectKey: key, emailCount: emails?.length ?? "fetch-failed" },
           "Fetched project permission emails",
         );
       }
@@ -207,7 +207,7 @@ export class JiraConnector extends BaseConnector {
     credentials: ConnectorCredentials,
     jql: string,
     checkpoint: JiraCheckpoint,
-    projectEmailCache?: Map<string, string[]>,
+    projectEmailCache?: Map<string, string[] | null>,
   ): AsyncGenerator<ConnectorSyncBatch> {
     const client = createV3Client(config, credentials, this.log);
     let nextPageToken: string | undefined;
@@ -272,7 +272,7 @@ export class JiraConnector extends BaseConnector {
     credentials: ConnectorCredentials,
     jql: string,
     checkpoint: JiraCheckpoint,
-    projectEmailCache?: Map<string, string[]>,
+    projectEmailCache?: Map<string, string[] | null>,
   ): AsyncGenerator<ConnectorSyncBatch> {
     const client = createV2Client(config, credentials, this.log);
     let startAt = 0;
@@ -405,23 +405,26 @@ function issuesToDocuments(
   // biome-ignore lint/suspicious/noExplicitAny: SDK issue types vary between v2/v3
   issues: any[],
   config: JiraConfig,
-  projectEmailCache?: Map<string, string[]>,
+  projectEmailCache?: Map<string, string[] | null>,
 ): ConnectorDocument[] {
   const documents: ConnectorDocument[] = [];
   for (const issue of issues) {
     if (shouldSkipIssue(issue, config.labelsToSkip)) continue;
     const projectKey: string | undefined = issue.fields?.project?.key;
-    const permissionUsers =
+    const cachedEmails =
       projectEmailCache && projectKey
         ? projectEmailCache.get(projectKey)
         : undefined;
+    // null means the permission fetch failed for this project — skip the
+    // document entirely rather than granting org-wide access.
+    if (cachedEmails === null) continue;
     documents.push(
       issueToDocument({
         issue,
         baseUrl: config.jiraBaseUrl,
         isCloud: config.isCloud,
         commentEmailBlacklist: config.commentEmailBlacklist,
-        permissionUsers,
+        permissionUsers: cachedEmails,
       }),
     );
   }
@@ -439,13 +442,16 @@ async function fetchProjectBrowseEmails(
   projectKey: string,
   isCloud: boolean,
   log: pino.Logger,
-): Promise<string[]> {
+): Promise<string[] | null> {
   try {
     const emails = new Set<string>();
     let startAt = 0;
     const maxResults = 100;
+    const MAX_PAGES = 200;
+    let pageCount = 0;
 
-    while (true) {
+    while (pageCount < MAX_PAGES) {
+      pageCount++;
       // biome-ignore lint/suspicious/noExplicitAny: jira.js userSearch types
       const users: any[] = await client.userSearch
         .findUsersWithBrowsePermission({
@@ -480,9 +486,9 @@ async function fetchProjectBrowseEmails(
   } catch (e) {
     log.warn(
       { error: extractErrorMessage(e), projectKey },
-      "Failed to fetch project browse permissions, skipping ACL for project",
+      "Failed to fetch project browse permissions, documents for this project will be excluded from auto-sync-permissions indexing",
     );
-    return [];
+    return null;
   }
 }
 

@@ -153,6 +153,11 @@ class KnowledgeSourceAccessControlService {
   buildConnectorDocumentAccessControlList(params: {
     connector: KnowledgeBaseConnector;
   }): AclEntry[] {
+    if (params.connector.visibility === "auto-sync-permissions") {
+      throw new Error(
+        "buildConnectorDocumentAccessControlList must not be called for auto-sync-permissions connectors — per-document ACLs are computed at sync time",
+      );
+    }
     return buildDocumentAccessControlList({
       visibility: params.connector.visibility,
       teamIds: params.connector.teamIds,

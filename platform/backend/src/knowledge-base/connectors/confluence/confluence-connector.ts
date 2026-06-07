@@ -546,8 +546,7 @@ async function fetchSpacePermissions(
           isPublic = true;
           continue;
         }
-        const email: string | undefined =
-          p.userEmail || p.user?.email || p.user?.name;
+        const email: string | undefined = p.userEmail || p.user?.email;
         if (email) emails.add(email.toLowerCase());
       }
     }
