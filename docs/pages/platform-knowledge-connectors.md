@@ -21,11 +21,31 @@ Each connector has a visibility setting that determines which users can retrieve
 | ------------------------- | --------------------------------------------------------------------------------- |
 | **Org-wide**              | All documents accessible to every user in the organization.                       |
 | **Team-scoped**           | Documents accessible only to members of the assigned teams.                       |
-| **Auto-sync permissions** | ACL entries synced from the source system (user emails, groups). Coming soon — see [#3218](https://github.com/archestra-ai/archestra/issues/3218). |
+| **Auto-sync permissions** | ACL entries mirrored from the source system per document. Supported on Jira and Confluence. |
 
 Users with the `knowledgeSource:admin` role can view and query every connector regardless of visibility.
 
-> **Enterprise only.** Team-scoped visibility and auto-synced ACLs require an enterprise license. Contact [sales@archestra.ai](mailto:sales@archestra.ai) for licensing information.
+> **Enterprise only.** Team-scoped visibility and auto-sync permissions require an enterprise license. Contact [sales@archestra.ai](mailto:sales@archestra.ai) for licensing information.
+
+### Auto-sync permissions
+
+When a Jira or Confluence connector is set to **Auto-sync permissions**, Archestra mirrors the read permissions defined in the source system directly onto each indexed document. A user can only retrieve a document through `query_knowledge_sources` if their Archestra account email matches a user or group that has read access to that item in Jira or Confluence.
+
+**How it works:**
+
+- During each sync, Archestra fetches the access control list for every project (Jira) or space (Confluence) being synced.
+- Each document is stamped with the set of emails and groups that have read access in the source system.
+- At query time, the ACL is matched against the querying user's email address. Only documents the user can read in the source system are returned.
+- If permissions change in the source system, they are updated in Archestra on the next connector sync — even if the document content has not changed.
+- If Archestra cannot fetch permissions for a project or space (for example, due to an API error), documents from that scope are excluded from results for that sync cycle rather than falling back to org-wide access.
+
+**User identity mapping:**
+
+Archestra matches users by email address. The email stored on the Archestra account must match the email on the Atlassian account. For Confluence Cloud, users with private email visibility in their Atlassian profile are excluded from ACL entries and will not be able to retrieve those documents via `query_knowledge_sources`.
+
+**Supported connectors:** Jira (Cloud and Server/Data Center), Confluence (Cloud and Server/Data Center).
+
+**Scope requirement:** Space Keys must be configured on Confluence connectors for permission sync to work. Pages from spaces not listed in Space Keys receive org-wide access.
 
 ## Jira
 
